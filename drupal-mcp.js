@@ -4,7 +4,7 @@
  * Drupal MCP Server
  *
  * Talks to a Drupal site's core JSON:API (/jsonapi) over HTTPS Basic
- * auth. Works inside Claude Code via plugin install or standalone via
+ * auth. With a targets file it edits through drush over SSH instead (editor.js). Works inside Claude Code via plugin install or standalone via
  * `node drupal-mcp.js` with env vars set.
  *
  * Auth: HTTP Basic. Create a dedicated `mcp_bot` user in Drupal with
@@ -24,6 +24,10 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+import { callEditor, editorTools, loadTargets } from './editor.js';
 
 const args = process.argv.slice(2);
 
@@ -64,9 +68,19 @@ configured user must have permission to perform the requested actions.
 }
 
 const errors = [];
-if (!config.baseUrl) errors.push('DRUPAL_BASE_URL is required');
-if (!config.user) errors.push('DRUPAL_USER is required');
-if (!config.password) errors.push('DRUPAL_PASSWORD is required');
+let targets = null;
+try {
+  targets = loadTargets(process.env.DRUPAL_TARGETS_FILE || join(homedir(), '.config', 'drupal-mcp', 'targets.json'));
+} catch (err) {
+  errors.push(err.message);
+}
+// With targets the JSON:API settings are optional: they only add the read-only query tool.
+const hasJsonApi = Boolean(config.baseUrl && config.user && config.password);
+if (!targets) {
+  if (!config.baseUrl) errors.push('DRUPAL_BASE_URL is required');
+  if (!config.user) errors.push('DRUPAL_USER is required');
+  if (!config.password) errors.push('DRUPAL_PASSWORD is required');
+}
 if (config.baseUrl) {
   try { new URL(config.baseUrl); }
   catch { errors.push(`Invalid DRUPAL_BASE_URL: ${config.baseUrl}`); }
@@ -87,7 +101,7 @@ console.error('Drupal MCP Server configuration:', {
 // JSON:API CLIENT
 // ============================================================================
 
-const baseUrlNoSlash = config.baseUrl.replace(/\/$/, '');
+const baseUrlNoSlash = (config.baseUrl ?? '').replace(/\/$/, '');
 const apiBase = baseUrlNoSlash + config.jsonapiPrefix.replace(/\/$/, '');
 const authHeader = 'Basic ' + Buffer.from(`${config.user}:${config.password}`).toString('base64');
 
@@ -393,6 +407,12 @@ const handlerLookup = {
   drupal_query_jsonapi: 'query_jsonapi',
 };
 
+const editor = targets ? editorTools(Object.keys(targets)) : [];
+// The JSON:API writes and node reads would overlap the editor tools, so they step aside.
+const offered = targets
+  ? [...editor, ...TOOLS.filter((t) => hasJsonApi && t.name === 'drupal_query_jsonapi')]
+  : TOOLS;
+
 // ============================================================================
 // MCP SERVER
 // ============================================================================
@@ -403,18 +423,23 @@ const server = new Server(
 );
 
 server.setRequestHandler(ListToolsRequestSchema, async () => {
-  console.error(`Listing ${TOOLS.length} tools`);
-  return { tools: TOOLS };
+  console.error(`Listing ${offered.length} tools`);
+  return { tools: offered };
 });
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: rawArgs } = request.params;
+  const isEditor = editor.some((t) => t.name === name);
   const handlerKey = handlerLookup[name];
-  if (!handlerKey || !handlers[handlerKey]) {
+  if (!offered.some((t) => t.name === name) || (!isEditor && !handlers[handlerKey])) {
     throw new Error(`Unknown tool: ${name}`);
   }
   console.error(`Calling tool: ${name}`);
   try {
+    if (isEditor) {
+      const data = await callEditor(targets, name, rawArgs || {});
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    }
     return await handlers[handlerKey](rawArgs || {});
   }
   catch (err) {

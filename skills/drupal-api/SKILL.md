@@ -1,13 +1,22 @@
 ---
 name: drupal-api
-description: Read and write content on a Drupal site through its core JSON:API. Use this skill whenever the user asks to list, search, create, update, or delete Drupal nodes (articles, pages, custom content types), browse taxonomy terms, or list users on a Drupal site that has the drupal-mcp plugin configured. Trigger on phrases like "edit this article", "publish a new page", "what's the latest blog post", "delete this node", "list all articles in category X", or any direct mention of Drupal content. The plugin connects via HTTP Basic auth using DRUPAL_BASE_URL / DRUPAL_USER / DRUPAL_PASSWORD environment variables.
+description: Read and write content on a Drupal site, through drush over SSH or its core JSON:API. Use this skill whenever the user asks to list, search, create, update, or delete Drupal nodes (articles, pages, custom content types), browse taxonomy terms, or list users on a Drupal site that has the drupal-mcp plugin configured. Trigger on phrases like "edit this article", "publish a new page", "what's the latest blog post", "delete this node", "list all articles in category X", or any direct mention of Drupal content. The plugin connects via HTTP Basic auth using DRUPAL_BASE_URL / DRUPAL_USER / DRUPAL_PASSWORD environment variables.
 ---
 
 # Drupal MCP
 
 This plugin exposes a Drupal site's core JSON:API as MCP tools. It works on any Drupal 10/11 site with the `jsonapi` core module enabled.
 
-## Tools
+## Editor tools (when the server offers them)
+
+`drupal_describe`, `drupal_find`, `drupal_get`, `drupal_save`, `drupal_publish`, `drupal_delete`,
+`drupal_upload`, `drupal_redirect`. Ids are numeric and every call names its `target`.
+
+- Call `drupal_describe` before creating content; read with `drupal_get` before changing it.
+- New content is a draft. Publish, delete or change a public page only when the user asked for it.
+- Try a risky change on the staging target first.
+
+## JSON:API tools
 
 - `drupal_list_nodes` — list nodes of a bundle (filter / sort / paginate).
 - `drupal_get_node` — fetch one node by UUID.
