@@ -141,6 +141,41 @@ In the client's config (Claude Desktop `claude_desktop_config.json`, Cline, etc.
 
 Filter shorthand: `{ field_category: '<uuid>' }` → `filter[field_category]=<uuid>`. Use `{ field: { value, operator } }` for non-equality operators.
 
+## Editing over SSH (hosts that block JSON:API writes)
+
+JSON:API writes use the `application/vnd.api+json` content type, which some hosting firewalls reject. For
+those, the server can edit through a drush command on the site instead. Create
+`~/.config/drupal-mcp/targets.json` (or point `DRUPAL_TARGETS_FILE` at another file):
+
+```json
+{
+  "staging": { "ssh": "me@host", "drush": "cd ~/staging && vendor/bin/drush", "uri": "https://staging.example.com", "files": ["~/Pictures/site"] },
+  "production": { "ssh": "me@host", "drush": "cd ~/site && vendor/bin/drush", "uri": "https://www.example.com" }
+}
+```
+
+`files` lists the folders the server may send files from; without it, images and uploads are refused.
+Hidden files and anything but media (png, jpg, gif, webp, pdf, mp4) are never sent.
+
+Without `ssh` the command runs locally (`"drush": "ddev drush", "cwd": "/path/to/project"`). With the file in
+place these tools replace the JSON:API writes and node reads; `drupal_query_jsonapi` stays if the JSON:API
+settings are present.
+
+| Tool | What it does |
+|---|---|
+| `drupal_describe` | Content types, fields, categories, menus, allowed HTML |
+| `drupal_find` | List content |
+| `drupal_get` | One piece of content, with its fields and menu entry |
+| `drupal_save` | Create a draft or change content, with images, address and menu |
+| `drupal_publish` | Publish or unpublish |
+| `drupal_delete` | Delete, confirmed by the exact title |
+| `drupal_upload` | Put a file on the site and get its address |
+| `drupal_redirect` | Permanent redirect from an old address |
+
+The site must provide `drush mcp:editor`: it reads `{"action", "args"}` as JSON on stdin and answers
+`{"ok": true, "data"}` or `{"ok": false, "error", "fields"}`. The command line holds only what the targets
+file says; everything the model sends travels on stdin. Writes are never retried.
+
 ## CLI flags
 
 Each env var has an equivalent flag, useful when running outside an `.env`-aware shell:
