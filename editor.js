@@ -160,7 +160,7 @@ export function editorTools(targetNames) {
         additionalProperties: { type: 'object', required: ['path', 'alt'], properties: { path: { type: 'string' }, alt: { type: 'string' } } },
       },
       alias: { type: 'string', description: 'Address such as /my-page. Moving a page leaves a redirect behind.' },
-      menu: { description: '{title, menu: "main"|"footer", weight} to put it in a menu, false to take it out', anyOf: [{ type: 'object' }, { type: 'boolean' }] },
+      menu: { description: '{title, menu, weight} to put it in a menu (drupal_describe lists the menus), false to take it out', anyOf: [{ type: 'object' }, { type: 'boolean' }] },
       date: { type: 'string', description: 'Publication date shown, YYYY-MM-DD' },
       note,
     }),
