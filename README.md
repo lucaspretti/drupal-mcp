@@ -149,10 +149,13 @@ those, the server can edit through a drush command on the site instead. Create
 
 ```json
 {
-  "staging": { "ssh": "me@host", "drush": "cd ~/staging && vendor/bin/drush", "uri": "https://staging.example.com" },
+  "staging": { "ssh": "me@host", "drush": "cd ~/staging && vendor/bin/drush", "uri": "https://staging.example.com", "files": ["~/Pictures/site"] },
   "production": { "ssh": "me@host", "drush": "cd ~/site && vendor/bin/drush", "uri": "https://www.example.com" }
 }
 ```
+
+`files` lists the folders the server may send files from; without it, images and uploads are refused.
+Hidden files and anything but media (png, jpg, gif, webp, pdf, mp4) are never sent.
 
 Without `ssh` the command runs locally (`"drush": "ddev drush", "cwd": "/path/to/project"`). With the file in
 place these tools replace the JSON:API writes and node reads; `drupal_query_jsonapi` stays if the JSON:API

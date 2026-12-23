@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,9 +17,11 @@ const file = (name, content) => {
   return join(dir, name);
 };
 const targetsFile = file('targets.json', JSON.stringify({
-  staging: { drush: fake, uri: 'https://staging.example.com' },
+  staging: { drush: fake, uri: 'https://staging.example.com', files: [join(dir, 'site')] },
   production: { drush: fake, uri: 'https://www.example.com' },
 }));
+
+mkdirSync(join(dir, 'site'));
 
 async function connect(env) {
   const client = new Client({ name: 'test', version: '0' });
@@ -58,13 +60,19 @@ test('every editor tool names its target', () => {
   }
 });
 
-test('only an ordinary media file can be sent', () => {
-  assert.equal(readUpload(file('a.png', 'png')).filename, 'a.png');
-  assert.throws(() => readUpload('a.png'), /absolute/);
-  assert.throws(() => readUpload(file('notes.txt', 'x')), /type/);
-  mkdirSync(join(dir, '.ssh'), { recursive: true });
-  writeFileSync(join(dir, '.ssh', 'k.png'), 'x');
-  assert.throws(() => readUpload(join(dir, '.ssh', 'k.png')), /hidden/);
+test('a file is sent only from the folders the target lists', () => {
+  const site = [join(dir, 'site')];
+  assert.equal(readUpload(file('site/a.png', 'png'), site).filename, 'a.png');
+  assert.throws(() => readUpload(join(site[0], 'a.png'), undefined), /"files"/);
+  assert.throws(() => readUpload(file('outside.png', 'x'), site), /not in a listed folder/);
+  assert.throws(() => readUpload('a.png', site), /absolute/);
+  assert.throws(() => readUpload(file('site/notes.txt', 'x'), site), /type/);
+  mkdirSync(join(dir, 'site', '.cache'));
+  writeFileSync(join(dir, 'site', '.cache', 'k.png'), 'x');
+  assert.throws(() => readUpload(join(dir, 'site', '.cache', 'k.png'), site), /hidden/);
+  symlinkSync(join(dir, 'outside.png'), join(dir, 'site', 'link.png'));
+  assert.throws(() => readUpload(join(dir, 'site', 'link.png'), site), /not in a listed folder/);
+  assert.throws(() => loadTargets(file('bad.json', JSON.stringify({ x: { drush: 'd', uri: 'https://a.com', files: ['photos'] } }))), /files/);
 });
 
 test('with a targets file the server offers the editor tools and not the JSON:API writes', async () => {
@@ -74,7 +82,7 @@ test('with a targets file the server offers the editor tools and not the JSON:AP
   assert.ok(!names.includes('drupal_create_node'));
   assert.ok(!names.includes('drupal_query_jsonapi'), 'no JSON:API settings, no JSON:API tool');
 
-  const sent = await client.callTool({ name: 'drupal_save', arguments: { target: 'staging', type: 'article', title: 'Hi "there" $(x)', images: { field_image: { path: file('p.png', 'bytes'), alt: 'p' } } } });
+  const sent = await client.callTool({ name: 'drupal_save', arguments: { target: 'staging', type: 'article', title: 'Hi "there" $(x)', images: { field_image: { path: file('site/p.png', 'bytes'), alt: 'p' } } } });
   const { argv, request } = JSON.parse(sent.content[0].text);
   assert.deepEqual(argv, ['--uri=https://staging.example.com', 'mcp:editor']);
   assert.equal(request.action, 'save');
@@ -89,6 +97,9 @@ test('with a targets file the server offers the editor tools and not the JSON:AP
   const crashed = await client.callTool({ name: 'drupal_save', arguments: { target: 'staging', title: 'crash' } });
   assert.equal(crashed.isError, true);
   assert.match(crashed.content[0].text, /may have been applied/);
+
+  const reading = await client.callTool({ name: 'drupal_find', arguments: { target: 'staging', images: { a: { path: file('site/q.png', 'secret') } } } });
+  assert.ok(!reading.content[0].text.includes(Buffer.from('secret').toString('base64')), 'a read tool reads no file');
 
   const unknown = await client.callTool({ name: 'drupal_get', arguments: { target: 'elsewhere', id: 1 } });
   assert.equal(unknown.isError, true);

@@ -6,7 +6,8 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, extname, isAbsolute, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 
 const SSH_HOST = /^[A-Za-z0-9_][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 const URI = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?\/?$/;
@@ -14,6 +15,13 @@ const UPLOAD_TYPES = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.mp4'];
 const MAX_BYTES = 20 * 1024 * 1024;
 const TIMEOUT_MS = 120000;
 const WRITES = new Set(['save', 'publish', 'delete', 'upload', 'redirect']);
+
+const expand = (folder) => (folder.startsWith('~/') ? join(homedir(), folder.slice(2)) : folder);
+
+const inside = (folder, path) => {
+  const rest = relative(folder, path);
+  return rest !== '' && !rest.startsWith('..') && !isAbsolute(rest);
+};
 
 /** The targets of the file, or null when there is no file. */
 export function loadTargets(path) {
@@ -23,6 +31,10 @@ export function loadTargets(path) {
     const sshOk = target.ssh === undefined || SSH_HOST.test(target.ssh);
     if (!target.drush || !URI.test(target.uri ?? '') || !sshOk) {
       throw new Error(`targets file: "${name}" needs "drush", an http(s) "uri" and, if remote, "ssh" as user@host`);
+    }
+    const files = target.files ?? [];
+    if (!Array.isArray(files) || !files.every((folder) => typeof folder === 'string' && isAbsolute(expand(folder)))) {
+      throw new Error(`targets file: "${name}" takes "files" as a list of folders, each absolute or starting with ~/`);
     }
   }
   return Object.keys(targets).length ? targets : null;
@@ -37,13 +49,20 @@ export function commandFor(target) {
 
 /**
  * A local file to publish on the site. Its maximum effect is that the file gets a public
- * address, so only media files outside hidden folders are read.
+ * address, so it is read only from the folders the target lists, media types only. Text on a
+ * page cannot talk the model into publishing something from elsewhere on the computer.
  */
-export function readUpload(path) {
+export function readUpload(path, folders) {
+  if (!folders?.length) {
+    throw new Error('sending files is off for this target: list the folders allowed in "files" in the targets file');
+  }
   if (!isAbsolute(path ?? '')) throw new Error('give the absolute path of the file');
   const real = realpathSync(path);
-  if ([path, real].some((p) => p.split(sep).some((part) => part.length > 1 && part.startsWith('.')))) {
-    throw new Error('files in hidden folders, or hidden files, are not sent');
+  const allowed = folders.map(expand).filter(existsSync).map((folder) => realpathSync(folder));
+  const folder = allowed.find((candidate) => inside(candidate, real));
+  if (!folder) throw new Error(`the file is not in a listed folder: ${folders.join(', ')}`);
+  if (relative(folder, real).split(sep).some((part) => part.startsWith('.'))) {
+    throw new Error('hidden files, or files in hidden folders, are not sent');
   }
   if (!UPLOAD_TYPES.includes(extname(real).toLowerCase())) {
     throw new Error(`file type not sent; allowed: ${UPLOAD_TYPES.join(' ')}`);
@@ -81,13 +100,15 @@ export async function callEditor(targets, name, input) {
   const action = name.replace(/^drupal_/, '');
   const { target, ...args } = input;
   if (!Object.hasOwn(targets, target)) throw new Error(`target must be one of: ${Object.keys(targets).join(', ')}`);
+  // Files are read only by the two tools that publish them.
+  const { files } = targets[target];
   if (action === 'upload') {
-    Object.assign(args, readUpload(args.path));
+    Object.assign(args, readUpload(args.path, files));
     delete args.path;
   }
-  if (args.images) {
+  if (action === 'save' && args.images) {
     args.images = Object.fromEntries(Object.entries(args.images).map(
-      ([field, image]) => [field, { ...readUpload(image.path), alt: image.alt ?? '' }],
+      ([field, image]) => [field, { ...readUpload(image?.path, files), alt: image?.alt ?? '' }],
     ));
   }
   let answer;
@@ -135,7 +156,7 @@ export function editorTools(targetNames) {
       fields: { type: 'object', description: 'Field name to value, as drupal_describe lists them: HTML for text, a category by name, {uri,title} for links' },
       images: {
         type: 'object',
-        description: 'Image field name to {path, alt}: an absolute path on this computer. The file gets a public address on the site.',
+        description: 'Image field name to {path, alt}: an absolute path inside a folder the target allows. The file gets a public address on the site.',
         additionalProperties: { type: 'object', required: ['path', 'alt'], properties: { path: { type: 'string' }, alt: { type: 'string' } } },
       },
       alias: { type: 'string', description: 'Address such as /my-page. Moving a page leaves a redirect behind.' },
@@ -145,9 +166,10 @@ export function editorTools(targetNames) {
     }),
     tool('drupal_publish', 'Publish or unpublish. Visitors see the effect at once: do it only when the user asked for this content to go public or be hidden.', ['id', 'revision', 'published'], { id, revision, published: { type: 'boolean' }, note }),
     tool('drupal_delete', 'Delete content for good, with its menu entry. It cannot be undone: confirm with the user first. Needs the exact title.', ['id', 'revision', 'title'], { id, revision, title: { type: 'string' } }, { destructiveHint: true }),
-    tool('drupal_upload', 'Put a file from this computer on the site and get its address, to use inside a text. Anyone with the address can read it.', ['path'], { path: { type: 'string', description: 'Absolute path: png, jpg, gif, webp, pdf or mp4' } }),
-    tool('drupal_redirect', 'Send an old address to another one (permanent redirect), at once for visitors.', ['source', 'to'], {
-      source: { type: 'string', description: 'The old path, such as /old-page' },
+    tool('drupal_upload', 'Put a file from this computer on the site and get its address, to use inside a text. Anyone with the address can read it.', ['path'], { path: { type: 'string', description: 'Absolute path inside an allowed folder: png, jpg, gif, webp, pdf or mp4' } }),
+    tool('drupal_redirect', 'Send an old address, one that is not a page of the site, to another (permanent redirect). Visitors get it at once, so it needs live=true.', ['source', 'to', 'live'], {
+      live: { type: 'boolean' },
+      source: { type: 'string', description: 'The old path, such as /old-page, without a language prefix' },
       to: { type: 'string', description: 'A path starting with / or an https address' },
     }),
   ];
